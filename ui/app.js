@@ -7,7 +7,8 @@
   var I18N = {
     ar: { paste: "لصق", analyze: "تحليل الرابط", video: "فيديو", audio: "صوت فقط", quality: "الجودة",
       original: "أصلي", audioFormat: "صيغة الصوت", download: "تحميل", downloads: "التحميلات",
-      qualityNote: "الجودات اللي كاينين بحق فهاد الفيديو. يوتيوب كيعطي حتى 720p فبعض الحالات، والجودات العالية كتحتاج دمج.",
+      qualityNote: "الجودات اللي كاينين بحق فهاد الفيديو.",
+      topIs: "أعلى جودة فهاد الرابط:",
       audioNote: "أحسن جودة متوفرة. MP3 وWAV كيتحولو، والباقي كيتحفظ كيف ما هو.",
       settings: "الإعدادات", network: "الشبكة", netWifi: "واي فاي فقط", netBoth: "واي فاي + موبايل",
       netMobile: "موبايل فقط", netNote: "على «واي فاي فقط» التحميل كيتوقف إلا ما كانتش الواي فاي، وكيكمل ملي ترجع.",
@@ -21,7 +22,8 @@
       openFolder: "حل المجلد", file: "الملف" },
     fr: { paste: "Coller", analyze: "Analyser le lien", video: "Vidéo", audio: "Audio seul", quality: "Qualité",
       original: "Original", audioFormat: "Format audio", download: "Télécharger", downloads: "Téléchargements",
-      qualityNote: "Uniquement les qualités réellement disponibles. YouTube plafonne parfois à 720p.",
+      qualityNote: "Uniquement les qualités réellement disponibles pour ce lien.",
+      topIs: "Qualité maximale pour ce lien :",
       audioNote: "Meilleure qualité disponible.",
       settings: "Réglages", network: "Réseau", netWifi: "Wi-Fi seulement", netBoth: "Wi-Fi + données",
       netMobile: "Données mobiles", netNote: "En Wi-Fi seulement, le téléchargement se met en pause hors Wi-Fi.",
@@ -35,7 +37,8 @@
       openFolder: "Ouvrir le dossier", file: "Fichier" },
     en: { paste: "Paste", analyze: "Analyze link", video: "Video", audio: "Audio only", quality: "Quality",
       original: "Original", audioFormat: "Audio format", download: "Download", downloads: "Downloads",
-      qualityNote: "Only qualities that actually exist for this video. YouTube sometimes caps at 720p.",
+      qualityNote: "Only qualities that actually exist for this link.",
+      topIs: "Highest quality for this link:",
       audioNote: "Best available quality.",
       settings: "Settings", network: "Network", netWifi: "Wi-Fi only", netBoth: "Wi-Fi + mobile",
       netMobile: "Mobile data", netNote: "On Wi-Fi only, downloads pause when Wi-Fi is gone.",
@@ -88,12 +91,17 @@
       var formats = data.formats || [];
       var byHeight = {};
       formats.forEach(function (f) {
-        if (f.vcodec === "none" || !f.height) return;
-        var size = f.filesize || f.filesize_approx || 0;
-        var score = f.tbr || f.vbr || 0;
-        if (!byHeight[f.height] || score > byHeight[f.height]._score) {
-          byHeight[f.height] = { height: f.height, fps: f.fps, ext: f.ext, size: size, _score: score };
+        if (f.vcodec === "none") return;
+        var h = f.height;
+        if (!h && f.resolution) {
+          var m = String(f.resolution).match(/(\d+)\s*[x×]\s*(\d+)/);
+          if (m) h = parseInt(m[2], 10);
         }
+        if (!h || h < 2) return;
+        var size = f.filesize || f.filesize_approx || 0;
+        var score = (f.tbr || f.vbr || 0) + (f.fps && f.fps > 30 ? 0.5 : 0);
+        var entry = { height: h, fps: f.fps || 0, ext: f.ext, size: size, vcodec: f.vcodec || "", _score: score };
+        if (!byHeight[h] || score > byHeight[h]._score) byHeight[h] = entry;
       });
       state.heights = Object.keys(byHeight).map(function (h) { return byHeight[h]; })
         .sort(function (a, b) { return b.height - a.height; });
@@ -126,10 +134,15 @@
       box.appendChild(none);
       return;
     }
+    var note = document.querySelector('[data-i18n="qualityNote"]');
+    if (note) note.textContent = t("topIs") + " " + list[0].height + "p";
     list.forEach(function (q) {
       var b = document.createElement("button");
       b.className = "q" + (state.height === q.height ? " on" : "");
-      b.innerHTML = "<b>" + q.height + "p</b><small>" + (q.size ? fmtBytes(q.size) : (q.fps ? Math.round(q.fps) + "fps" : "")) + "</small>";
+      var sub = [];
+      if (q.size) sub.push(fmtBytes(q.size));
+      if (q.fps && q.fps > 30) sub.push(Math.round(q.fps) + "fps");
+      b.innerHTML = "<b>" + q.height + "p</b><small>" + sub.join(" · ") + "</small>";
       b.onclick = function () { state.height = q.height; renderQualities(); };
       box.appendChild(b);
     });
@@ -147,7 +160,7 @@
       height: state.mode === "video" ? state.height : 0,
       container: state.container,
       audioFormat: state.audioFormat,
-      upscale: false
+      upscale: !!(state.heights && state.heights.length && state.height === state.heights[0].height)
     }).then(function (id) {
       state.jobs[id] = { id: id, title: state.info.title || "", status: "queued", percent: 0, mode: state.mode };
       renderJobs();
