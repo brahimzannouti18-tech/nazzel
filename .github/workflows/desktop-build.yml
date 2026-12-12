@@ -3,11 +3,8 @@ name: desktop-build
 on:
   push:
     branches: [main]
-    paths:
-      - "src-tauri/**"
-      - "ui/**"
-      - "installer.iss"
-      - ".github/workflows/desktop-build.yml"
+    tags:
+      - "desktop-v*"
   workflow_dispatch:
     inputs:
       version:
@@ -63,6 +60,14 @@ jobs:
           $size = (Get-Item $exe).Length
           "nazzel.exe built: $size bytes"
           if ($size -lt 500000) { throw "executable is suspiciously small: $size" }
+
+      - name: Versions must agree
+        shell: pwsh
+        run: |
+          $conf = (Get-Content src-tauri\tauri.conf.json -Raw | ConvertFrom-Json).version
+          $iss  = (Select-String -Path installer.iss -Pattern 'AppVersion "([^"]+)"').Matches[0].Groups[1].Value
+          "tauri.conf.json $conf / installer.iss $iss"
+          if ($conf -ne $iss) { throw "version mismatch: tauri.conf.json $conf vs installer.iss $iss" }
 
       - name: Inno Setup
         run: |

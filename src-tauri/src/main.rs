@@ -94,19 +94,67 @@ fn out_dir(settings: &Settings) -> PathBuf {
     PathBuf::from(base).join("Videos").join("Nazzel")
 }
 
-fn on_wifi() -> bool {
-    // Windows only. Presence of an SSID line means a Wi-Fi association exists.
-    if let Ok(out) = Command::new("netsh").args(["wlan", "show", "interfaces"]).output() {
-        let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-        return text.contains("ssid") && !text.contains("ssid                   :");
-    }
-    false
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Link {
+    Wifi,
+    Wired,
+    Mobile,
+    Unknown,
 }
 
+// Link detection is cached for a few seconds: run_job asks for it on every line the
+// engine prints, and spawning a process per line would be wasteful.
+static LINK_CACHE: Mutex<(u64, Link)> = Mutex::new((0, Link::Unknown));
+
+fn detect_link() -> Link {
+    // Windows only. NDIS media-type names ("802.11", "802.3", "Mobile Broadband") are
+    // fixed English strings on every Windows locale, unlike netsh's translated labels.
+    let script = "(Get-NetAdapter -Physical | Where-Object {$_.Status -eq 'Up'} |                   ForEach-Object {$_.MediaType}) -join ','";
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
+        .output();
+    if let Ok(o) = out {
+        if o.status.success() {
+            let text = String::from_utf8_lossy(&o.stdout).to_lowercase();
+            let text = text.trim();
+            if text.contains("802.11") || text.contains("wireless") {
+                return Link::Wifi;
+            }
+            if text.contains("802.3") || text.contains("ethernet") {
+                return Link::Wired;
+            }
+            if text.contains("mobile") || text.contains("wwan") {
+                return Link::Mobile;
+            }
+        }
+    }
+    Link::Unknown
+}
+
+fn link() -> Link {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut cache = match LINK_CACHE.lock() {
+        Ok(c) => c,
+        Err(_) => return detect_link(),
+    };
+    if cache.0 != 0 && now.saturating_sub(cache.0) < 5 {
+        return cache.1;
+    }
+    let detected = detect_link();
+    *cache = (now, detected);
+    detected
+}
+
+// "wifi" means "unmetered only": Wi-Fi and a wired connection both qualify, because a
+// desktop on Ethernet is not on mobile data. Only mobile data is held back.
+// Detection failure counts as allowed, so a machine we cannot read never stalls a job.
 fn allowed_now(net: &str) -> bool {
     match net {
-        "wifi" => on_wifi(),
-        "mobile" => !on_wifi(),
+        "wifi" => link() != Link::Mobile,
+        "mobile" => link() == Link::Mobile || link() == Link::Unknown,
         _ => true,
     }
 }
@@ -157,7 +205,8 @@ fn update_job(state: &AppState, app: &AppHandle, id: &str, f: impl FnOnce(&mut J
 // ---------------------------------------------------------------- commands
 
 #[tauri::command]
-fn app_info(app: AppHandle) -> serde_json::Value {
+fn app_info(app: AppHandle, state: State<AppState>) -> serde_json::Value {
+    let settings = state.settings.lock().map(|s| s.clone()).unwrap_or_default();
     let version = Command::new(tool(&app, "yt-dlp"))
         .arg("--version")
         .output()
@@ -171,7 +220,7 @@ fn app_info(app: AppHandle) -> serde_json::Value {
         "ffmpeg": tool(&app, "ffmpeg").exists(),
         "platform": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
-        "out_dir": out_dir(&Settings::default()),
+        "out_dir": out_dir(&settings).to_string_lossy().to_string(),
     })
 }
 
@@ -404,7 +453,12 @@ fn set_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> b
 
 #[tauri::command]
 fn network_state() -> String {
-    if on_wifi() { "wifi".into() } else { "other".into() }
+    match link() {
+        Link::Wifi => "wifi".into(),
+        Link::Wired => "wired".into(),
+        Link::Mobile => "mobile".into(),
+        Link::Unknown => "unknown".into(),
+    }
 }
 
 #[tauri::command]

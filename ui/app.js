@@ -206,7 +206,7 @@
       var s = state.jobs[id].status;
       return s === "downloading" || s === "queued";
     });
-    if (state.settings.net === "wifi" && state.network !== "wifi" && downloading) {
+    if (state.settings.net === "wifi" && state.network === "mobile" && downloading) {
       banner.style.display = "";
       banner.textContent = t("waitingWifi");
     } else {

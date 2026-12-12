@@ -1,6 +1,6 @@
 ; Nazzel — per-user installer (no admin prompt).
 #define AppName "Nazzel"
-#define AppVersion "0.1.0"
+#define AppVersion "0.1.1"
 #define AppPublisher "Nazzel"
 #define AppExe "nazzel.exe"
 
