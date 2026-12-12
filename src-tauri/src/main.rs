@@ -259,56 +259,106 @@ fn start_download(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(|e| format!("cannot start the engine: {}", e))?;
-    let stdout = child.stdout.take().ok_or("no stdout")?;
-    if let Ok(mut children) = state.children.lock() {
-        children.insert(id.clone(), child);
-    }
-
+    let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+    let program = cmd.get_program().to_string_lossy().to_string();
+    let net = settings.net.clone();
+    let dir2 = dir.clone();
+    let id2 = id.clone();
     let app2 = app.clone();
     thread::spawn(move || {
-        let reader = BufReader::new(stdout);
+        run_job(app2, id2, program, args, net, dir2);
+    });
+
+    Ok(id)
+}
+
+fn run_job(app: AppHandle, id: String, program: String, args: Vec<String>, net: String, dir: PathBuf) {
+    let mut attempt: u32 = 0;
+    loop {
+        if !allowed_now(&net) {
+            let _ = app.emit("stage", serde_json::json!({"id": id, "stage": "paused"}));
+            thread::sleep(Duration::from_secs(3));
+            continue;
+        }
+        attempt += 1;
+        let child = Command::new(&program)
+            .args(&args)
+            .current_dir(&dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = app.emit("finished", serde_json::json!({
+                    "id": id, "file": null, "error": format!("cannot start the engine: {}", e)
+                }));
+                return;
+            }
+        };
+        let stdout = match child.stdout.take() {
+            Some(s) => s,
+            None => return,
+        };
         let mut final_path: Option<String> = None;
         let mut err_buf: Vec<String> = Vec::new();
-        for line in reader.lines().flatten() {
+        let mut policy_paused = false;
+
+        for line in BufReader::new(stdout).lines().flatten() {
+            if !allowed_now(&net) {
+                policy_paused = true;
+                let _ = child.kill();
+                break;
+            }
             let line = line.trim().to_string();
             if let Some(rest) = line.strip_prefix("PROG|") {
                 let parts: Vec<&str> = rest.split('|').collect();
-                let pct = parts.get(0).and_then(|v| v.trim().trim_end_matches('%').parse::<f64>().ok()).unwrap_or(0.0);
+                let pct = parts.get(0)
+                    .and_then(|v| v.trim().trim_end_matches('%').trim().parse::<f64>().ok())
+                    .unwrap_or(0.0);
                 let speed = parts.get(1).unwrap_or(&"").trim().to_string();
                 let eta = parts.get(2).unwrap_or(&"").trim().to_string();
-                let app3 = app2.clone();
-                let id3 = id.clone();
-                let _ = app2.emit("progress", serde_json::json!({
-                    "id": id3, "percent": pct, "speed": speed, "eta": eta
+                let _ = app.emit("progress", serde_json::json!({
+                    "id": id, "percent": pct, "speed": speed, "eta": eta
                 }));
-                let _ = app3;
                 continue;
             }
             if line.starts_with("[Merger]") || line.starts_with("[ExtractAudio]")
-                || line.starts_with("[VideoConvertor]") || line.starts_with("[Metadata]") {
-                let _ = app2.emit("stage", serde_json::json!({"id": id, "stage": "processing"}));
+                || line.starts_with("[VideoConvertor]") || line.starts_with("[Metadata]")
+            {
+                let _ = app.emit("stage", serde_json::json!({"id": id, "stage": "processing"}));
                 continue;
             }
-            if line.starts_with('\\') || (line.len() > 3 && line.chars().nth(1) == Some(':')) {
+            if line.len() > 3 && line.chars().nth(1) == Some(':') {
                 final_path = Some(line.clone());
                 continue;
             }
             if !line.is_empty() {
                 err_buf.push(line);
-                if err_buf.len() > 8 { err_buf.remove(0); }
+                if err_buf.len() > 8 {
+                    err_buf.remove(0);
+                }
             }
         }
-        let app4 = app2.clone();
-        let id4 = id.clone();
-        let _ = app4.emit("finished", serde_json::json!({
-            "id": id4,
+        let _ = child.wait();
+
+        if policy_paused {
+            let _ = app.emit("stage", serde_json::json!({"id": id, "stage": "paused"}));
+            thread::sleep(Duration::from_secs(3));
+            continue;
+        }
+        if final_path.is_none() && attempt < 2 {
+            // One automatic retry with --continue before reporting a failure.
+            thread::sleep(Duration::from_secs(2));
+            continue;
+        }
+        let _ = app.emit("finished", serde_json::json!({
+            "id": id,
             "file": final_path,
             "error": if final_path.is_none() { Some(err_buf.join(" | ")) } else { None }
         }));
-    });
-
-    Ok(id)
+        return;
+    }
 }
 
 #[tauri::command]
