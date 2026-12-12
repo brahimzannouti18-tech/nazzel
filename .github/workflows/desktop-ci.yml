@@ -1,0 +1,44 @@
+name: desktop-ci
+on:
+  push:
+    paths:
+      - ".github/workflows/desktop-ci.yml"
+  workflow_dispatch:
+
+jobs:
+  windows-probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runner and toolchain
+        run: |
+          Get-ComputerInfo | Select-Object OsName, OsVersion, CsNumberOfLogicalProcessors, CsTotalPhysicalMemory
+          python --version
+          node --version
+          rustc --version
+          cargo --version
+
+      - name: Fetch engine sidecars (yt-dlp + ffmpeg)
+        run: |
+          curl.exe -L -o yt-dlp.exe https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe
+          .\yt-dlp.exe --version
+          choco install ffmpeg -y --no-progress
+          ffmpeg -version | Select-Object -First 1
+
+      - name: Prove the installer toolchain is available
+        run: |
+          choco install innosetup -y --no-progress
+          Get-Command iscc.exe | Select-Object -ExpandProperty Source
+
+      - name: Produce an artifact
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          "nazzel desktop pipeline probe" | Out-File -Encoding utf8 dist\probe.txt
+          .\yt-dlp.exe --version | Out-File -Encoding utf8 dist\ytdlp-version.txt
+          Compress-Archive -Path dist\* -DestinationPath dist\nazzel-probe.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nazzel-probe
+          path: dist/nazzel-probe.zip
