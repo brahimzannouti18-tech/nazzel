@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>نزّل — Nazzel</title>
+<style>
+:root{--bg:#0a0e13;--surface:#111925;--surface2:#16202c;--border:#1e2a38;--border2:#28374a;
+--text:#e8eff7;--muted:#8fa0b3;--faint:#63748a;--accent:#2dd4a7;--ink:#04231c;
+--soft:rgba(45,212,167,.12);--radius:16px;--shadow:0 18px 44px rgba(0,0,0,.35)}
+html[data-theme="light"]{--bg:#f2f5f9;--surface:#fff;--surface2:#f7f9fc;--border:#e3e9f1;
+--border2:#d3dce8;--text:#0e1a26;--muted:#5a6b7d;--faint:#8496a8;--accent:#0e9a8b;--ink:#fff;
+--soft:rgba(14,154,139,.10);--shadow:0 16px 36px rgba(16,38,60,.10)}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:14.5px/1.5 system-ui,-apple-system,"Segoe UI",Tahoma,"Noto Naskh Arabic",sans-serif;
+display:grid;grid-template-columns:248px 1fr;height:100vh;overflow:hidden}
+html[dir="ltr"] body{grid-template-columns:1fr 248px}
+/* sidebar */
+aside{background:var(--surface);border-inline-end:1px solid var(--border);display:flex;flex-direction:column;padding:16px 12px;gap:6px}
+.brand{display:flex;align-items:center;gap:10px;padding:6px 8px 16px}
+.brand img{width:34px;height:34px}
+.brand b{font-size:17px;letter-spacing:-.01em}
+.brand small{display:block;font-size:11px;color:var(--faint);line-height:1.1}
+nav{display:flex;flex-direction:column;gap:2px}
+.navitem{display:flex;align-items:center;gap:10px;padding:10px 11px;border-radius:11px;color:var(--muted);
+cursor:pointer;border:0;background:transparent;font:inherit;font-weight:550;text-align:start;width:100%;transition:background .15s,color .15s}
+.navitem:hover{background:var(--surface2);color:var(--text)}
+.navitem.on{background:var(--soft);color:var(--accent)}
+.navitem .ic{width:18px;text-align:center;opacity:.9}
+.navitem.soon{opacity:.45;cursor:default}
+.navitem.soon:hover{background:transparent;color:var(--muted)}
+aside footer{margin-top:auto;font-size:11px;color:var(--faint);padding:8px 10px;line-height:1.5}
+/* main */
+main{overflow:auto;padding:0}
+header{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:18px 26px;
+border-bottom:1px solid var(--border);background:color-mix(in srgb,var(--bg) 82%,transparent);
+position:sticky;top:0;backdrop-filter:blur(8px);z-index:5}
+header h1{font-size:17px;margin:0;font-weight:650}
+header p{margin:2px 0 0;font-size:12px;color:var(--faint)}
+.hact{display:flex;gap:8px;align-items:center}
+.lang{display:flex;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:3px}
+.lang button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:12px;font-weight:600;padding:5px 8px;border-radius:7px;cursor:pointer}
+.lang button.on{background:var(--soft);color:var(--accent)}
+.ico{width:34px;height:34px;border-radius:10px;background:var(--surface);border:1px solid var(--border);
+color:var(--muted);display:grid;place-items:center;cursor:pointer;font-size:15px}
+.wrap{padding:22px 26px 40px;display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:16px;box-shadow:var(--shadow)}
+.card h3{margin:0 0 4px;font-size:13px;color:var(--muted);font-weight:650}
+.card .big{font-size:22px;font-weight:700;letter-spacing:-.02em;margin:6px 0 2px}
+.card .sub{font-size:12px;color:var(--faint)}
+.wide{grid-column:1/-1}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--accent);margin-inline-end:6px}
+.dot.warn{background:#fbbf24}
+.rows{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.row{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;padding:9px 0;border-bottom:1px solid var(--border)}
+.row:last-child{border-bottom:0}
+.row span:first-child{color:var(--muted)}
+.row code{font-family:ui-monospace,Consolas,monospace;font-size:12px;background:var(--surface2);padding:2px 7px;border-radius:6px}
+.hero{background:linear-gradient(140deg,var(--soft),transparent 65%);border:1px solid var(--border)}
+.hero h2{margin:0 0 6px;font-size:19px}
+.hero p{margin:0;color:var(--muted);font-size:13px;max-width:62ch}
+.pill{display:inline-block;font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;background:var(--soft);color:var(--accent);margin-top:12px}
+@media (max-width:860px){ body{grid-template-columns:74px 1fr} .brand small,.navitem span.label,aside footer{display:none} }
+</style>
+</head>
+<body>
+<aside>
+  <div class="brand">
+    <img src="icon.png" alt="">
+    <div><b>نزّل</b><small data-i18n="tagline">برنامج التحميل</small></div>
+  </div>
+  <nav>
+    <button class="navitem on"><span class="ic">▤</span><span class="label" data-i18n="nav_dashboard">الرئيسية</span></button>
+    <button class="navitem"><span class="ic">↓</span><span class="label" data-i18n="nav_downloads">التحميلات</span></button>
+    <button class="navitem"><span class="ic">▦</span><span class="label" data-i18n="nav_library">المكتبة</span></button>
+    <button class="navitem"><span class="ic">⇄</span><span class="label" data-i18n="nav_convert">التحويل</span></button>
+    <button class="navitem"><span class="ic">✦</span><span class="label" data-i18n="nav_enhance">التحسين</span></button>
+    <button class="navitem"><span class="ic">⚙</span><span class="label" data-i18n="nav_settings">الإعدادات</span></button>
+  </nav>
+  <footer data-i18n="phase">المرحلة 0 — الهيكل الأساسي</footer>
+</aside>
+
+<main>
+  <header>
+    <div>
+      <h1 data-i18n="hello">مرحبا بيك ف نزّل</h1>
+      <p data-i18n="helloSub">النسخة المكتبية — الهيكل الأول</p>
+    </div>
+    <div class="hact">
+      <div class="lang"><button data-lang="ar" class="on">ع</button><button data-lang="fr">FR</button><button data-lang="en">EN</button></div>
+      <button class="ico" id="theme">◐</button>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="card hero wide">
+      <h2 data-i18n="heroTitle">هاد النسخة كتثبت، كتخدم من التري، وما كتخليش جوج نسخ يتفتحو</h2>
+      <p data-i18n="heroBody">المرحلة 0 كتثبت البنية: نافذة حقيقية، أيقونة فالتري، نسخة وحدة، ومثبت كيتنصب وكيتحيد. محرك التحميل كيجي فالمرحلة اللي من بعد.</p>
+      <span class="pill" id="statusPill"><span class="dot" id="dot"></span><span id="statusText" data-i18n="checking">كنتحقق…</span></span>
+    </div>
+
+    <div class="card">
+      <h3 data-i18n="appVersion">نسخة البرنامج</h3>
+      <div class="big" id="appVer">—</div>
+      <div class="sub" data-i18n="appVersionSub">التطبيق المكتبي</div>
+    </div>
+
+    <div class="card">
+      <h3 data-i18n="engine">محرك التحميل</h3>
+      <div class="big" id="engineVer">—</div>
+      <div class="sub" data-i18n="engineSub">yt-dlp — كيتزاد فالمرحلة 1</div>
+    </div>
+
+    <div class="card wide">
+      <h3 data-i18n="system">النظام</h3>
+      <div class="rows">
+        <div class="row"><span data-i18n="platform">المنصة</span><code id="platform">—</code></div>
+        <div class="row"><span data-i18n="arch">المعمارية</span><code id="arch">—</code></div>
+        <div class="row"><span data-i18n="trayLabel">التري</span><span data-i18n="trayValue">خدام — سد النافذة كتخليها فالتري</span></div>
+        <div class="row"><span data-i18n="singleLabel">نسخة وحدة</span><span data-i18n="singleValue">مفعلة</span></div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+var I18N = {
+  ar:{tagline:"برنامج التحميل",nav_dashboard:"الرئيسية",nav_downloads:"التحميلات",nav_library:"المكتبة",
+    nav_convert:"التحويل",nav_enhance:"التحسين",nav_settings:"الإعدادات",phase:"المرحلة 0 — الهيكل الأساسي",
+    hello:"مرحبا بيك ف نزّل",helloSub:"النسخة المكتبية — الهيكل الأول",
+    heroTitle:"هاد النسخة كتثبت، كتخدم من التري، وما كتخليش جوج نسخ يتفتحو",
+    heroBody:"المرحلة 0 كتثبت البنية: نافذة حقيقية، أيقونة فالتري، نسخة وحدة، ومثبت كيتنصب وكيتحيد. محرك التحميل كيجي فالمرحلة اللي من بعد.",
+    checking:"كنتحقق…",ready:"البنية خدامة",appVersion:"نسخة البرنامج",appVersionSub:"التطبيق المكتبي",
+    engine:"محرك التحميل",engineSub:"yt-dlp — كيتزاد فالمرحلة 1",system:"النظام",platform:"المنصة",arch:"المعمارية",
+    trayLabel:"التري",trayValue:"خدام — سد النافذة كتخليها فالتري",singleLabel:"نسخة وحدة",singleValue:"مفعلة"},
+  fr:{tagline:"téléchargeur",nav_dashboard:"Accueil",nav_downloads:"Téléchargements",nav_library:"Bibliothèque",
+    nav_convert:"Conversion",nav_enhance:"Amélioration",nav_settings:"Réglages",phase:"Phase 0 — structure",
+    hello:"Bienvenue dans Nazzel",helloSub:"Édition bureau — première structure",
+    heroTitle:"Cette version s'installe, vit dans la barre système et refuse un second lancement",
+    heroBody:"La phase 0 pose la structure : fenêtre réelle, icône de notification, instance unique, installateur et désinstalleur. Le moteur arrive à la phase suivante.",
+    checking:"Vérification…",ready:"Structure opérationnelle",appVersion:"Version",appVersionSub:"Application de bureau",
+    engine:"Moteur",engineSub:"yt-dlp — ajouté en phase 1",system:"Système",platform:"Plateforme",arch:"Architecture",
+    trayLabel:"Barre système",trayValue:"Actif — fermer garde l'app active",singleLabel:"Instance unique",singleValue:"Activée"},
+  en:{tagline:"desktop downloader",nav_dashboard:"Dashboard",nav_downloads:"Downloads",nav_library:"Library",
+    nav_convert:"Convert",nav_enhance:"Enhance",nav_settings:"Settings",phase:"Phase 0 — foundation",
+    hello:"Welcome to Nazzel",helloSub:"Desktop edition — first structure",
+    heroTitle:"This build installs, lives in the tray, and refuses a second launch",
+    heroBody:"Phase 0 lays the foundation: a real window, a tray icon, single-instance enforcement, an installer and an uninstaller. The engine arrives in the next phase.",
+    checking:"Checking…",ready:"Foundation is running",appVersion:"App version",appVersionSub:"Desktop application",
+    engine:"Engine",engineSub:"yt-dlp — added in phase 1",system:"System",platform:"Platform",arch:"Architecture",
+    trayLabel:"Tray",trayValue:"Active — closing keeps it running",singleLabel:"Single instance",singleValue:"Enforced"}
+};
+var state = { lang: "ar", theme: "dark" };
+function t(k){ return (I18N[state.lang]||I18N.ar)[k] || k; }
+function applyLang(){
+  document.documentElement.lang = state.lang;
+  document.documentElement.dir = state.lang === "ar" ? "rtl" : "ltr";
+  document.querySelectorAll("[data-i18n]").forEach(function(n){ n.textContent = t(n.getAttribute("data-i18n")); });
+  document.querySelectorAll(".lang button").forEach(function(b){ b.classList.toggle("on", b.getAttribute("data-lang")===state.lang); });
+  try{ localStorage.setItem("nz.lang", state.lang); }catch(e){}
+}
+function applyTheme(){
+  document.documentElement.setAttribute("data-theme", state.theme);
+  try{ localStorage.setItem("nz.theme", state.theme); }catch(e){}
+}
+async function loadInfo(){
+  try{
+    var info = await window.__TAURI__.core.invoke("app_info");
+    document.getElementById("appVer").textContent = "v" + info.app;
+    document.getElementById("engineVer").textContent = info.engine;
+    document.getElementById("platform").textContent = info.platform;
+    document.getElementById("arch").textContent = info.arch;
+    document.getElementById("statusText").textContent = t("ready");
+  }catch(e){
+    document.getElementById("statusText").textContent = "IPC: " + e;
+    document.getElementById("dot").className = "dot warn";
+  }
+}
+document.querySelectorAll(".lang button").forEach(function(b){
+  b.onclick = function(){ state.lang = b.getAttribute("data-lang"); applyLang(); loadInfo(); };
+});
+document.getElementById("theme").onclick = function(){
+  state.theme = state.theme === "dark" ? "light" : "dark"; applyTheme();
+};
+try{ state.lang = localStorage.getItem("nz.lang") || "ar"; state.theme = localStorage.getItem("nz.theme") || "dark"; }catch(e){}
+applyTheme(); applyLang(); loadInfo();
+</script>
+</body>
+</html>

@@ -1,0 +1,77 @@
+name: desktop-build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src-tauri/**"
+      - "ui/**"
+      - "installer.iss"
+      - ".github/workflows/desktop-build.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Installer version (default 0.1.0)"
+        required: false
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.toml') }}
+
+      - name: Tauri CLI
+        run: npm install --global @tauri-apps/cli@^2
+
+      - name: Build the app
+        run: tauri build --no-bundle
+
+      - name: Confirm the executable exists
+        shell: pwsh
+        run: |
+          $exe = "src-tauri\target\release\nazzel.exe"
+          if (-not (Test-Path $exe)) { throw "nazzel.exe was not produced" }
+          $size = (Get-Item $exe).Length
+          "nazzel.exe built: $size bytes"
+          if ($size -lt 500000) { throw "executable is suspiciously small: $size" }
+
+      - name: Inno Setup
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+
+      - name: Confirm the installer exists
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem Output\Nazzel-Setup-*.exe | Select-Object -First 1
+          if (-not $setup) { throw "installer was not produced" }
+          "installer: $($setup.Name) — $($setup.Length) bytes"
+          if ($setup.Length -lt 1000000) { throw "installer is suspiciously small" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nazzel-Setup
+          path: Output/Nazzel-Setup-*.exe
+          if-no-files-found: error
+
+      - name: Attach to release when a desktop tag is pushed
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Output/Nazzel-Setup-*.exe
