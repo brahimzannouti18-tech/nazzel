@@ -39,6 +39,19 @@ jobs:
       - name: Tauri CLI
         run: npm install --global @tauri-apps/cli@^2
 
+      - name: Fetch engine sidecars (yt-dlp + ffmpeg)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force src-tauri\bin | Out-Null
+          curl.exe -sL -o src-tauri\bin\yt-dlp.exe https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe
+          curl.exe -sL -o ffmpeg.zip https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg -Force
+          $ff = Get-ChildItem ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          Copy-Item $ff.FullName src-tauri\bin\ffmpeg.exe
+          Copy-Item (Join-Path $ff.DirectoryName "ffprobe.exe") src-tauri\bin\ffprobe.exe
+          "yt-dlp bytes: " + (Get-Item src-tauri\bin\yt-dlp.exe).Length
+          "ffmpeg bytes: " + (Get-Item src-tauri\bin\ffmpeg.exe).Length
+
       - name: Build the app
         run: tauri build --no-bundle
 

@@ -1,48 +1,370 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::process::Command;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager,
+    AppHandle, Emitter, Manager, State,
 };
 
-/// Looks for the bundled yt-dlp next to the executable, then on PATH.
-fn engine_version() -> String {
-    let mut candidates: Vec<String> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("bin").join("yt-dlp.exe").to_string_lossy().to_string());
-            candidates.push(dir.join("yt-dlp.exe").to_string_lossy().to_string());
-        }
-    }
-    candidates.push("yt-dlp.exe".to_string());
-    candidates.push("yt-dlp".to_string());
+// ---------------------------------------------------------------- state
 
-    for candidate in candidates {
-        if let Ok(out) = Command::new(&candidate).arg("--version").output() {
-            if out.status.success() {
-                let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !text.is_empty() {
-                    return text;
-                }
-            }
-        }
-    }
-    "not bundled yet".to_string()
+#[derive(Clone, Serialize)]
+struct Job {
+    id: String,
+    title: String,
+    mode: String,
+    status: String, // queued | downloading | processing | paused | done | error
+    percent: f64,
+    speed: String,
+    eta: String,
+    file: Option<String>,
+    error: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+struct Settings {
+    net: String,       // wifi | both | mobile
+    cookies: String,   // "" | chrome | firefox | edge | brave
+    out_dir: String,   // "" = <Videos>\Nazzel
+    fragments: u8,     // parallel connections
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            net: "both".into(),
+            cookies: String::new(),
+            out_dir: String::new(),
+            fragments: 8,
+        }
+    }
+}
+
+struct AppState {
+    jobs: Mutex<HashMap<String, Job>>,
+    order: Mutex<Vec<String>>,
+    children: Mutex<HashMap<String, Child>>,
+    settings: Mutex<Settings>,
+    settings_path: Mutex<PathBuf>,
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn bin_dir(app: &AppHandle) -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join("bin");
+            if candidate.join("yt-dlp.exe").exists() || candidate.join("yt-dlp").exists() {
+                return candidate;
+            }
+            return dir.to_path_buf();
+        }
+    }
+    let _ = app;
+    PathBuf::from(".")
+}
+
+fn tool(app: &AppHandle, name: &str) -> PathBuf {
+    let dir = bin_dir(app);
+    let exe = dir.join(format!("{}.exe", name));
+    if exe.exists() {
+        return exe;
+    }
+    let plain = dir.join(name);
+    if plain.exists() {
+        return plain;
+    }
+    PathBuf::from(name)
+}
+
+fn out_dir(settings: &Settings) -> PathBuf {
+    if !settings.out_dir.trim().is_empty() {
+        return PathBuf::from(settings.out_dir.trim());
+    }
+    let base = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(base).join("Videos").join("Nazzel")
+}
+
+fn on_wifi() -> bool {
+    // Windows only. Presence of an SSID line means a Wi-Fi association exists.
+    if let Ok(out) = Command::new("netsh").args(["wlan", "show", "interfaces"]).output() {
+        let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+        return text.contains("ssid") && !text.contains("ssid                   :");
+    }
+    false
+}
+
+fn allowed_now(net: &str) -> bool {
+    match net {
+        "wifi" => on_wifi(),
+        "mobile" => !on_wifi(),
+        _ => true,
+    }
+}
+
+fn ytdlp_base(app: &AppHandle) -> Command {
+    let mut cmd = Command::new(tool(app, "yt-dlp"));
+    cmd.arg("--no-warnings")
+        .arg("--no-playlist")
+        .arg("--newline")
+        .arg("--ignore-config")
+        .arg("--socket-timeout").arg("30")
+        .arg("--retries").arg("10")
+        .arg("--continue")
+        .arg("--no-mtime");
+    let ff = tool(app, "ffmpeg");
+    if ff.exists() {
+        if let Some(dir) = ff.parent() {
+            cmd.arg("--ffmpeg-location").arg(dir);
+        }
+    }
+    cmd
+}
+
+fn push_job(state: &AppState, app: &AppHandle, job: Job) {
+    let id = job.id.clone();
+    if let Ok(mut jobs) = state.jobs.lock() {
+        jobs.insert(id.clone(), job.clone());
+    }
+    if let Ok(mut order) = state.order.lock() {
+        if !order.contains(&id) {
+            order.insert(0, id.clone());
+        }
+    }
+    let _ = app.emit("job", &job);
+}
+
+fn update_job(state: &AppState, app: &AppHandle, id: &str, f: impl FnOnce(&mut Job)) {
+    if let Ok(mut jobs) = state.jobs.lock() {
+        if let Some(job) = jobs.get_mut(id) {
+            f(job);
+            let snapshot = job.clone();
+            drop(jobs);
+            let _ = app.emit("job", &snapshot);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- commands
+
 #[tauri::command]
-fn app_info() -> serde_json::Value {
+fn app_info(app: AppHandle) -> serde_json::Value {
+    let version = Command::new(tool(&app, "yt-dlp"))
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "not found".to_string());
     serde_json::json!({
         "app": env!("CARGO_PKG_VERSION"),
-        "engine": engine_version(),
+        "engine": version,
+        "ffmpeg": tool(&app, "ffmpeg").exists(),
         "platform": std::env::consts::OS,
-        "arch": std::env::consts::ARCH
+        "arch": std::env::consts::ARCH,
+        "out_dir": out_dir(&Settings::default()),
     })
 }
 
-fn show_main(app: &tauri::AppHandle) {
+#[tauri::command]
+fn probe(app: AppHandle, url: String) -> Result<String, String> {
+    let out = ytdlp_base(&app)
+        .arg("-J")
+        .arg("--skip-download")
+        .arg(&url)
+        .output()
+        .map_err(|e| format!("engine: {}", e))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        let tail: Vec<&str> = err.lines().rev().take(3).collect();
+        return Err(tail.into_iter().rev().collect::<Vec<_>>().join(" | "));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+#[tauri::command]
+fn start_download(
+    app: AppHandle,
+    state: State<AppState>,
+    url: String,
+    title: String,
+    mode: String,
+    height: u32,
+    container: String,
+    audio_format: String,
+    upscale: bool,
+) -> Result<String, String> {
+    let id = format!("j{}", std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0));
+    let job = Job {
+        id: id.clone(),
+        title: if title.trim().is_empty() { url.clone() } else { title },
+        mode: mode.clone(),
+        status: "queued".into(),
+        percent: 0.0,
+        speed: String::new(),
+        eta: String::new(),
+        file: None,
+        error: None,
+    };
+    push_job(state.inner(), &app, job);
+
+    let settings = state.inner().settings.lock().map(|s| s.clone()).unwrap_or_default();
+    let dir = out_dir(&settings);
+    let _ = std::fs::create_dir_all(&dir);
+    let template = dir.join("%(title).80s [%(id)s].%(ext)s");
+
+    let mut cmd = ytdlp_base(&app);
+    if !settings.cookies.trim().is_empty() {
+        cmd.arg("--cookies-from-browser").arg(settings.cookies.trim());
+    }
+    if mode == "audio" {
+        cmd.arg("-f").arg("ba/b")
+            .arg("-x")
+            .arg("--audio-format").arg(&audio_format)
+            .arg("--audio-quality").arg("0")
+            .arg("--embed-metadata");
+        if tool(&app, "ffmpeg").exists() {
+            cmd.arg("--embed-thumbnail");
+        }
+    } else {
+        let h = height.max(1);
+        if upscale {
+            cmd.arg("-f").arg("bv*+ba/b");
+        } else {
+            cmd.arg("-f").arg(format!("bv*[height<={0}]+ba/b[height<={0}]/b", h));
+        }
+        if container == "mkv" {
+            cmd.arg("--merge-output-format").arg("mkv");
+        } else if container != "original" {
+            cmd.arg("--merge-output-format").arg("mp4")
+                .arg("--remux-video").arg("mp4");
+        }
+    }
+    cmd.arg("--concurrent-fragments").arg(settings.fragments.to_string())
+        .arg("--progress-template")
+        .arg("download:PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes_estimate)s")
+        .arg("--print").arg("after_move:filepath")
+        .arg("-o").arg(&template)
+        .arg(&url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| format!("cannot start the engine: {}", e))?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    if let Ok(mut children) = state.children.lock() {
+        children.insert(id.clone(), child);
+    }
+
+    let app2 = app.clone();
+    thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        let mut final_path: Option<String> = None;
+        let mut err_buf: Vec<String> = Vec::new();
+        for line in reader.lines().flatten() {
+            let line = line.trim().to_string();
+            if let Some(rest) = line.strip_prefix("PROG|") {
+                let parts: Vec<&str> = rest.split('|').collect();
+                let pct = parts.get(0).and_then(|v| v.trim().trim_end_matches('%').parse::<f64>().ok()).unwrap_or(0.0);
+                let speed = parts.get(1).unwrap_or(&"").trim().to_string();
+                let eta = parts.get(2).unwrap_or(&"").trim().to_string();
+                let app3 = app2.clone();
+                let id3 = id.clone();
+                let _ = app2.emit("progress", serde_json::json!({
+                    "id": id3, "percent": pct, "speed": speed, "eta": eta
+                }));
+                let _ = app3;
+                continue;
+            }
+            if line.starts_with("[Merger]") || line.starts_with("[ExtractAudio]")
+                || line.starts_with("[VideoConvertor]") || line.starts_with("[Metadata]") {
+                let _ = app2.emit("stage", serde_json::json!({"id": id, "stage": "processing"}));
+                continue;
+            }
+            if line.starts_with('\\') || (line.len() > 3 && line.chars().nth(1) == Some(':')) {
+                final_path = Some(line.clone());
+                continue;
+            }
+            if !line.is_empty() {
+                err_buf.push(line);
+                if err_buf.len() > 8 { err_buf.remove(0); }
+            }
+        }
+        let app4 = app2.clone();
+        let id4 = id.clone();
+        let _ = app4.emit("finished", serde_json::json!({
+            "id": id4,
+            "file": final_path,
+            "error": if final_path.is_none() { Some(err_buf.join(" | ")) } else { None }
+        }));
+    });
+
+    Ok(id)
+}
+
+#[tauri::command]
+fn jobs(state: State<AppState>) -> String {
+    let order = state.order.lock().map(|o| o.clone()).unwrap_or_default();
+    let jobs = state.jobs.lock().map(|j| j.clone()).unwrap_or_default();
+    let list: Vec<Job> = order.iter().filter_map(|id| jobs.get(id).cloned()).collect();
+    serde_json::to_string(&list).unwrap_or_else(|_| "[]".into())
+}
+
+#[tauri::command]
+fn cancel(state: State<AppState>, id: String) {
+    if let Ok(mut children) = state.children.lock() {
+        if let Some(child) = children.get_mut(&id) {
+            let _ = child.kill();
+        }
+        children.remove(&id);
+    }
+    if let Ok(mut jobs) = state.jobs.lock() {
+        if let Some(job) = jobs.get_mut(&id) {
+            job.status = "error".into();
+            job.error = Some("cancelled".into());
+        }
+    }
+}
+
+#[tauri::command]
+fn get_settings(state: State<AppState>) -> Settings {
+    state.settings.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> bool {
+    if let Ok(mut current) = state.settings.lock() {
+        *current = settings.clone();
+    }
+    if let Ok(path) = state.settings_path.lock() {
+        let _ = std::fs::write(&*path, serde_json::to_string_pretty(&settings).unwrap_or_default());
+    }
+    let _ = app.emit("settings", &settings);
+    true
+}
+
+#[tauri::command]
+fn network_state() -> String {
+    if on_wifi() { "wifi".into() } else { "other".into() }
+}
+
+#[tauri::command]
+fn open_folder(path: String) -> bool {
+    Command::new("explorer").arg(path).spawn().is_ok()
+}
+
+// ---------------------------------------------------------------- app
+
+fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -52,16 +374,37 @@ fn show_main(app: &tauri::AppHandle) {
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            show_main(app);
-        }))
-        .invoke_handler(tauri::generate_handler![app_info])
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| show_main(app)))
+        .manage(AppState {
+            jobs: Mutex::new(HashMap::new()),
+            order: Mutex::new(Vec::new()),
+            children: Mutex::new(HashMap::new()),
+            settings: Mutex::new(Settings::default()),
+            settings_path: Mutex::new(PathBuf::from("settings.json")),
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_info, probe, start_download, jobs, cancel,
+            get_settings, set_settings, network_state, open_folder
+        ])
         .setup(|app| {
+            let handle = app.handle().clone();
+            let dir = handle.path().app_config_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join("settings.json");
+            if let Some(state) = handle.try_state::<AppState>() {
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    if let Ok(parsed) = serde_json::from_str::<Settings>(&text) {
+                        if let Ok(mut s) = state.settings.lock() { *s = parsed; }
+                    }
+                }
+                if let Ok(mut p) = state.settings_path.lock() { *p = path; }
+            }
+
             let open = MenuItem::with_id(app, "open", "Open Nazzel", true, None::<&str>)?;
-            let pause = MenuItem::with_id(app, "pause", "Pause all downloads", true, None::<&str>)?;
+            let folder = MenuItem::with_id(app, "folder", "Downloads folder", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &pause, &sep, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &folder, &sep, &quit])?;
 
             let _tray = TrayIconBuilder::with_id("main-tray")
                 .icon(app.default_window_icon().unwrap().clone())
@@ -70,6 +413,13 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show_main(app),
+                    "folder" => {
+                        let settings = app.try_state::<AppState>()
+                            .and_then(|s| s.settings.lock().ok().map(|g| g.clone()))
+                            .unwrap_or_default();
+                        let dir = out_dir(&settings);
+                        let _ = Command::new("explorer").arg(dir).spawn();
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -85,10 +435,23 @@ fn main() {
                 })
                 .build(app)?;
 
+            // Keep the network policy honest: tell the UI when it changes.
+            let watcher = app.handle().clone();
+            thread::spawn(move || {
+                let mut last = String::new();
+                loop {
+                    thread::sleep(Duration::from_secs(4));
+                    let now = network_state();
+                    if now != last {
+                        last = now.clone();
+                        let _ = watcher.emit("network", serde_json::json!({"state": now}));
+                    }
+                }
+            });
+
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window keeps the app alive in the tray.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     api.prevent_close();

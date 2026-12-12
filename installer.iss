@@ -36,6 +36,9 @@ Name: "startup"; Description: "Start Nazzel when Windows starts"; GroupDescripti
 [Files]
 Source: "src-tauri\target\release\nazzel.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "src-tauri\icons\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "src-tauri\bin\yt-dlp.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "src-tauri\bin\ffmpeg.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "src-tauri\bin\ffprobe.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Nazzel"; Filename: "{app}\{#AppExe}"
